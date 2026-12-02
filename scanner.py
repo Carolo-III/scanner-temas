@@ -6520,11 +6520,28 @@ def generate_alerts(data, history, spy_healthy=True, bench_series=None):
 # las manuales, Colab y el simulacro no cambian. Ante la duda, NO ejecuta (decision de
 # Carlos: el peor caso aceptable es quedarse sin informe y lanzarlo a mano).
 # ════════════════════════════════════════════════════════════════════════════════════
-def guarda_programada(ahora_ny, fecha_ultima_sesion, fecha_data):
-    """Devuelve (ejecutar, motivo). Pura, sin red: los tres datos se inyectan.
+def _data_es_cierre(fecha_data, ts_data):
+    """P107b (02/12/2026) — ¿data.json se genero con su sesion YA cerrada? Se deduce de su
+    'timestamp' (hora de Madrid de la ejecucion): es cierre si esa hora, pasada a NY, cae
+    despues de las 16:00 del dia de la sesion. None si no se puede saber."""
+    try:
+        t = pytz.timezone('Europe/Madrid').localize(datetime.strptime(ts_data, '%d/%m/%Y %H:%M'))
+        t_ny = pd.Timestamp(t).tz_convert('America/New_York')
+    except Exception:
+        return None
+    dia = str(t_ny.date())
+    if dia > fecha_data:
+        return True
+    if dia == fecha_data:
+        return t_ny.hour >= 16
+    return False
+
+
+def guarda_programada(ahora_ny, fecha_ultima_sesion, fecha_data, ts_data=None):
+    """Devuelve (ejecutar, motivo). Pura, sin red: los datos se inyectan.
     ahora_ny: Timestamp con zona de NY o None. fecha_ultima_sesion: 'YYYY-MM-DD' de la
     ultima barra diaria del SPY o None. fecha_data: 'YYYY-MM-DD' de la sesion que ya tiene
-    data.json o None."""
+    data.json o None. ts_data: su 'timestamp' ('dd/mm/YYYY HH:MM', hora de Madrid)."""
     if ahora_ny is None:
         return False, 'no se puede determinar la hora de Nueva York'
     t = pd.Timestamp(ahora_ny)
@@ -6537,8 +6554,17 @@ def guarda_programada(ahora_ny, fecha_ultima_sesion, fecha_data):
         return False, 'no se puede determinar la ultima sesion cerrada'
     if not _iso(fecha_data):
         return False, 'no se puede leer la sesion de data.json'
-    if fecha_data >= fecha_ultima_sesion:
-        return False, f'sesion {fecha_ultima_sesion} ya procesada'
+    if fecha_data > fecha_ultima_sesion:
+        return False, f'data.json ({fecha_data}) va por delante de la ultima sesion ({fecha_ultima_sesion})'
+    if fecha_data == fecha_ultima_sesion:
+        # P107b — el 02/12 data.json tenia el 01/12, pero de una intradia de las 12:29 NY:
+        # darla por procesada habria dejado sin informe de cierre ese dia.
+        cierre = _data_es_cierre(fecha_data, ts_data)
+        if cierre is None:
+            return False, f'sesion {fecha_ultima_sesion} en data.json, sin poder saber si es de cierre'
+        if cierre:
+            return False, f'sesion {fecha_ultima_sesion} ya procesada al cierre'
+        return True, f'sesion {fecha_ultima_sesion} solo procesada a media sesion ({ts_data} Madrid) — se rehace al cierre'
     return True, f'sesion {fecha_ultima_sesion} pendiente (data.json tiene {fecha_data})'
 
 
@@ -6558,13 +6584,15 @@ def _ejecutar_guarda_programada():
             fecha_spy = str(pd.Timestamp(_s.index[-1]).date())
     except Exception as e:
         _traza('p107/spy', e)
-    fecha_data = None
+    fecha_data = ts_data = None
     try:
         with open('data.json', encoding='utf-8') as f:   # el checkout de la Action lo trae
-            fecha_data = (json.load(f).get('breadth') or {}).get('fecha_sesion')
+            _d = json.load(f)
+        fecha_data = (_d.get('breadth') or {}).get('fecha_sesion')
+        ts_data = _d.get('timestamp')
     except Exception as e:
         _traza('p107/data', e)
-    ejecutar, motivo = guarda_programada(ahora_ny, fecha_spy, fecha_data)
+    ejecutar, motivo = guarda_programada(ahora_ny, fecha_spy, fecha_data, ts_data)
     if ejecutar:
         print(f'  PROGRAMADA: {motivo} — se ejecuta')
         return True
