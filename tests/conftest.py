@@ -7,6 +7,11 @@ import pandas as pd
 import pytest
 
 RAIZ = Path(__file__).resolve().parent.parent
+# 02/12/2026 — test_p106.py y test_p107.py hacen `import scanner`. En local pasaban porque
+# `python -m pytest` mete el directorio actual en sys.path; la Action ejecuta `pytest` a secas
+# y no lo hace (ModuleNotFoundError en la recoleccion, run #180 a #184).
+if str(RAIZ) not in sys.path:
+    sys.path.insert(0, str(RAIZ))
 
 @pytest.fixture(scope='session')
 def sc():
