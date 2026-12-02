@@ -6325,6 +6325,8 @@ def _identidad_telegram():
 def send_telegram(message):
     # P84 — en simulacro NO se envia a Telegram: una prueba no debe mandarte alertas
     # reales al movil. Se imprime lo que se habria enviado, que es lo que interesa validar.
+    if _INFORME_PROVISIONAL and not message.startswith('⚠️ PROVISIONAL'):
+        message = _AVISO_PROVISIONAL + '\n\n' + message          # P107
     if DRY_RUN:
         print(f'  🧪 SIMULACRO: alerta Telegram NO enviada ({len(message)} caracteres)')
         return
@@ -6509,11 +6511,84 @@ def generate_alerts(data, history, spy_healthy=True, bench_series=None):
     else:
         print('  Sin alertas hoy (ninguna condicion de disparo cumplida)')
 
+# ════════════════════════════════════════════════════════════════════════════════════
+# P107 (01/12/2026) — GUARDA DE LA PROGRAMADA. Solo puede QUITAR ejecuciones, nunca añadir.
+# GitHub retrasa el cron '17 1 * * 2-6' entre 7 y 16 horas. El 01/12 la programada llego a
+# las 18:29 Madrid (12:29 NY, mercado abierto) y publico una foto de media sesion como si
+# fuera el cierre, con Telegram incluido. El 24/11 llego a las 12:05, despues de la manual,
+# y reproceso la misma sesion. Esta guarda actua SOLO con GITHUB_EVENT_NAME == 'schedule':
+# las manuales, Colab y el simulacro no cambian. Ante la duda, NO ejecuta (decision de
+# Carlos: el peor caso aceptable es quedarse sin informe y lanzarlo a mano).
+# ════════════════════════════════════════════════════════════════════════════════════
+def guarda_programada(ahora_ny, fecha_ultima_sesion, fecha_data):
+    """Devuelve (ejecutar, motivo). Pura, sin red: los tres datos se inyectan.
+    ahora_ny: Timestamp con zona de NY o None. fecha_ultima_sesion: 'YYYY-MM-DD' de la
+    ultima barra diaria del SPY o None. fecha_data: 'YYYY-MM-DD' de la sesion que ya tiene
+    data.json o None."""
+    if ahora_ny is None:
+        return False, 'no se puede determinar la hora de Nueva York'
+    t = pd.Timestamp(ahora_ny)
+    minutos = t.hour * 60 + t.minute
+    if t.weekday() < 5 and 9 * 60 + 30 <= minutos < 16 * 60:
+        return False, f'mercado de Nueva York abierto ({t:%H:%M} NY)'
+    def _iso(x):
+        return isinstance(x, str) and len(x) == 10 and x[4] == '-' and x[7] == '-'
+    if not _iso(fecha_ultima_sesion):
+        return False, 'no se puede determinar la ultima sesion cerrada'
+    if not _iso(fecha_data):
+        return False, 'no se puede leer la sesion de data.json'
+    if fecha_data >= fecha_ultima_sesion:
+        return False, f'sesion {fecha_ultima_sesion} ya procesada'
+    return True, f'sesion {fecha_ultima_sesion} pendiente (data.json tiene {fecha_data})'
+
+
+def _ejecutar_guarda_programada():
+    """Reune los tres datos y aplica la guarda. True = seguir con el pipeline."""
+    evento = os.environ.get('GITHUB_EVENT_NAME', '')
+    if evento != 'schedule' and not os.environ.get('SCANNER_FORZAR_GUARDA'):
+        return True
+    try:
+        ahora_ny = pd.Timestamp.now(tz='America/New_York')
+    except Exception:
+        ahora_ny = None
+    fecha_spy = None
+    try:
+        _s = yf.download('SPY', period='10d', interval='1d', progress=False, auto_adjust=False)
+        if _s is not None and len(_s):
+            fecha_spy = str(pd.Timestamp(_s.index[-1]).date())
+    except Exception as e:
+        _traza('p107/spy', e)
+    fecha_data = None
+    try:
+        with open('data.json', encoding='utf-8') as f:   # el checkout de la Action lo trae
+            fecha_data = (json.load(f).get('breadth') or {}).get('fecha_sesion')
+    except Exception as e:
+        _traza('p107/data', e)
+    ejecutar, motivo = guarda_programada(ahora_ny, fecha_spy, fecha_data)
+    if ejecutar:
+        print(f'  PROGRAMADA: {motivo} — se ejecuta')
+        return True
+    print(f'  PROGRAMADA OMITIDA: {motivo} — no se calcula, no se sube nada')
+    send_telegram(f'Programada omitida: {motivo}.\n'
+                  'Si falta el informe del ultimo cierre, lanzalo a mano.')
+    return False
+
+
+# P107 — True cuando la ejecucion cae con la sesion abierta; lo fija main() y lo usa
+# send_telegram para avisar en cada mensaje.
+_INFORME_PROVISIONAL = False
+_AVISO_PROVISIONAL = ('⚠️ PROVISIONAL — datos de media sesion, NO es el cierre. '
+                      'El informe definitivo llegara con la proxima ejecucion de cierre.')
+
+
 def main():
+    global _INFORME_PROVISIONAL
     print('\n═══════════════════════════════════════')
     print('  SCANNER DE TEMAS EMERGENTES')
     ts=datetime.now(madrid).strftime('%d/%m/%Y %H:%M')
     print(f'  {ts}\n═══════════════════════════════════════\n')
+    if not _ejecutar_guarda_programada():
+        return
     import pickle, os
     CACHE_FILE = '/tmp/scanner_cache.pkl'
     cache = {}
@@ -6706,6 +6781,14 @@ def main():
 
     print('\n▸ Generando analisis Claude...')
     macro = macro if 'macro' in dir() else {}
+    # P107 — ¿la sesion procesada sigue abierta? Mismo criterio que la persistencia
+    # (construir_entrada_breadth). Sin poder decidirlo se marca provisional, igual que alli.
+    try:
+        _INFORME_PROVISIONAL = not construir_entrada_breadth({}, macro, ts).get('es_cierre')
+    except Exception as _e:
+        _traza('p107/provisional', _e)
+        _INFORME_PROVISIONAL = True
+    print(f'  P107 tipo de informe: {"PROVISIONAL (sesion en curso)" if _INFORME_PROVISIONAL else "CIERRE"}')
     # P43 — anotar resoluciones con su fecha de PRIMERA deteccion, antes del analisis,
     # para que el prompt pueda detallar solo las recientes y resumir las antiguas.
     resoluciones_anotadas = anotar_resoluciones(evaluaciones, macro, ts)
@@ -6737,6 +6820,8 @@ def main():
             print(f'  AVISO informe: {av}')
     # PUNTO 55 — si el informe vino vacio, conservar el anterior en vez de pisarlo.
     analisis, _rescatado, _no_publicar_data = rescatar_analisis_anterior(analisis, _avisos)
+    if _INFORME_PROVISIONAL and isinstance(analisis, str) and not analisis.startswith(_AVISO_PROVISIONAL):
+        analisis = f'**{_AVISO_PROVISIONAL}**\n\n' + analisis   # P107: lo pone el codigo, no el modelo
     history=update_history(all_groups, all_values=sorted(ar,key=lambda x:x['score'] or 0,reverse=True))
 
     print('\n▸ Generando alertas Telegram...')
