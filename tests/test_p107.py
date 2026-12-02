@@ -25,13 +25,16 @@ def test_omite_con_mercado_abierto():
 
 def test_omite_si_la_sesion_ya_esta_procesada():
     # El caso real del 24/11: la manual ya habia procesado la sesion
-    ok, motivo = s.guarda_programada(_ny('2026-11-24 06:05'), '2026-11-23', '2026-11-23')
-    assert not ok and 'ya procesada' in motivo
+    # (manual del 24/11 a las 11:55 Madrid = 05:55 NY: sesion del 23/11 ya cerrada)
+    ok, motivo = s.guarda_programada(_ny('2026-11-24 06:05'), '2026-11-23', '2026-11-23',
+                                     '24/11/2026 11:55')
+    assert not ok and 'ya procesada al cierre' in motivo
 
 
 def test_festivo_no_reprocesa():
     # 27/11 tras Accion de Gracias: la ultima barra del SPY sigue siendo la del 25/11
-    ok, _ = s.guarda_programada(_ny('2026-11-27 04:00'), '2026-11-25', '2026-11-25')
+    ok, _ = s.guarda_programada(_ny('2026-11-27 04:00'), '2026-11-25', '2026-11-25',
+                                '26/11/2026 10:39')
     assert not ok
 
 
@@ -66,3 +69,27 @@ def test_telegram_lleva_aviso_si_es_provisional(monkeypatch, capsys):
     salida = capsys.readouterr().out
     largo_esperado = len(s._AVISO_PROVISIONAL + '\n\n' + 'hola')
     assert f'({largo_esperado} caracteres)' in salida
+
+
+def test_sesion_procesada_solo_a_media_sesion_se_rehace():
+    # P107b — el caso real del 02/12: data.json tenia el 01/12 de las 18:29 Madrid (12:29 NY)
+    ok, motivo = s.guarda_programada(_ny('2026-12-02 04:00'), '2026-12-01', '2026-12-01',
+                                     '01/12/2026 18:29')
+    assert ok and 'media sesion' in motivo
+
+
+def test_misma_sesion_procesada_tras_el_cierre_de_ny_no_se_rehace():
+    # 22:30 Madrid = 16:30 NY: ya era cierre
+    ok, _ = s.guarda_programada(_ny('2026-12-02 04:00'), '2026-12-01', '2026-12-01',
+                                '01/12/2026 22:30')
+    assert not ok
+
+
+def test_misma_sesion_sin_timestamp_legible_no_ejecuta():
+    assert not s.guarda_programada(_ny('2026-12-02 04:00'), '2026-12-01', '2026-12-01', None)[0]
+    assert not s.guarda_programada(_ny('2026-12-02 04:00'), '2026-12-01', '2026-12-01', 'raro')[0]
+
+
+def test_data_por_delante_no_ejecuta():
+    assert not s.guarda_programada(_ny('2026-12-02 04:00'), '2026-11-30', '2026-12-01',
+                                   '02/12/2026 09:00')[0]
