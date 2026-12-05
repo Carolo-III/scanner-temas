@@ -458,6 +458,54 @@ def calc_pendientes_curva(niveles):
     return pendientes
 
 UMBRAL_BTC_FINDE_PCT = 5.0   # P34: caida de fin de semana que dispara aviso de riesgo-off
+UMBRAL_BTC_PCT = 5.0         # P108: movimiento de BTC (en cualquier sentido) que dispara alerta
+
+
+def calc_btc(sbtc, fechas_sesiones, ses):
+    """P108 (05/12/2026) — Bitcoin medido sobre la SESION PROCESADA, no sobre la hora de ejecucion.
+
+    Antes chg_1d era «ultima fila contra la anterior» en el momento de ejecutar. El 04/12 BTC
+    cayo de 53.505 a 45.161 (-15,6%) y la ejecucion del sabado 05/12 a las 09:44 midio -0,4%
+    (el sabado, ya plano). Y la alerta solo saltaba con caidas de FIN DE SEMANA: el -9,1% del
+    jueves 03/12 tampoco aviso. Ademas BTC nunca llegaba al prompt.
+
+    sbtc: serie diaria de BTC-USD sin recortar (barras por dia UTC). fechas_sesiones: fechas
+    de las sesiones de bolsa hasta la procesada (las de una serie recortada como HYG). ses:
+    date de la sesion procesada. Devuelve {} si no hay datos suficientes.
+    Campos: chg_sesion_pct (cierre de la barra de la sesion procesada frente a la de la sesion
+    anterior: el lunes incluye el fin de semana), chg_7d_pct (7 dias naturales hasta la
+    sesion), chg_post_pct (desde la sesion hasta la ultima cotizacion: lo ocurrido despues del
+    cierre, p. ej. un fin de semana), alerta (|sesion| o |post| >= UMBRAL_BTC_PCT).
+    Se conservan chg_1d_pct, chg_7d_pct y chg_finde_pct por compatibilidad con data.json."""
+    try:
+        if sbtc is None or len(sbtc) < 9 or ses is None:
+            return {}
+        fechas = [pd.Timestamp(x).date() for x in sbtc.index]
+        def _valor_en(d):
+            v = [float(sbtc.iloc[i]) for i, f in enumerate(fechas) if f <= d]
+            return v[-1] if v else None
+        sesiones = sorted({pd.Timestamp(x).date() for x in fechas_sesiones if pd.Timestamp(x).date() <= ses})
+        if len(sesiones) < 2 or sesiones[-1] != ses:
+            return {}
+        v_ses = _valor_en(ses)
+        v_prev = _valor_en(sesiones[-2])
+        v_7d = _valor_en(ses - pd.Timedelta(days=7).to_pytimedelta())
+        ultimo = float(sbtc.iloc[-1])
+        if not v_ses or not v_prev:
+            return {}
+        out = {'nivel': round(ultimo, 0),
+               'nivel_sesion': round(v_ses, 0),
+               'fecha_sesion': str(ses),
+               'chg_sesion_pct': round((v_ses / v_prev - 1) * 100, 1),
+               'chg_7d_pct': round((v_ses / v_7d - 1) * 100, 1) if v_7d else None,
+               'chg_post_pct': round((ultimo / v_ses - 1) * 100, 1)}
+        out['chg_1d_pct'] = out['chg_sesion_pct']          # compatibilidad
+        out['alerta'] = bool(abs(out['chg_sesion_pct']) >= UMBRAL_BTC_PCT
+                             or abs(out['chg_post_pct']) >= UMBRAL_BTC_PCT)
+        return out
+    except Exception as e:
+        _traza('macro/btc', e)
+        return {}
 
 # P77 (01/09/2026) — DISPARADOR DE NIVEL, ademas del de velocidad.
 #
@@ -793,25 +841,10 @@ def _calc_macro_regimen(sesion=None):
     # (misma disciplina que la curva de tipos). Solo describe el regimen y, si cae con fuerza
     # en fin de semana, avisa de posible riesgo-off en la apertura del lunes.
     sbtc = _serie('BTC-USD', recortar=False)   # P101: BTC cotiza 24/7, no se recorta
-    if len(sbtc) >= 8:
-        nivel = round(float(sbtc.iloc[-1]), 0)
-        chg_1d = round(float(sbtc.iloc[-1] / sbtc.iloc[-2] - 1) * 100, 1)
-        chg_7d = round(float(sbtc.iloc[-1] / sbtc.iloc[-8] - 1) * 100, 1)
-        btc = {'nivel': nivel, 'chg_1d_pct': chg_1d, 'chg_7d_pct': chg_7d, 'alerta': False}
-        # Variacion desde el ultimo cierre de VIERNES disponible (dayofweek==4). Solo tiene
-        # sentido si el ultimo dato es de sabado, domingo o lunes: el resto de la semana
-        # este calculo no aporta nada y se omite en vez de emitir un numero engañoso.
-        try:
-            idx = sbtc.index
-            if idx[-1].dayofweek in (5, 6, 0):
-                viernes = [i for i, f in enumerate(idx) if f.dayofweek == 4]
-                if viernes and viernes[-1] < len(sbtc) - 1:
-                    cierre_v = float(sbtc.iloc[viernes[-1]])
-                    chg_finde = round(float(sbtc.iloc[-1] / cierre_v - 1) * 100, 1)
-                    btc['chg_finde_pct'] = chg_finde
-                    btc['alerta'] = bool(chg_finde <= -UMBRAL_BTC_FINDE_PCT)
-        except Exception as _ebtc:
-            print(f'  AVISO P34: no se pudo calcular la variacion de fin de semana de BTC: {_ebtc}')
+    # P108 (05/12/2026) — BTC anclado a la SESION PROCESADA y alerta simetrica. Ver calc_btc.
+    _shyg = _serie('HYG', minimo=2)            # recortada: sus fechas son sesiones de bolsa
+    btc = calc_btc(sbtc, list(_shyg.index), _ses)
+    if btc:
         reg['btc'] = btc
     # 4) CURVA DE TIPOS (01/08/2026) — tramos 3M/5Y/10Y/30Y con nivel, variacion 20s y
     # pendientes. Sale de la MISMA descarga que ya se hacia para ^TYX: sin peticiones
@@ -931,8 +964,8 @@ def _calc_macro_regimen(sesion=None):
             partes.append("OAS HY sin dato (FRED no respondio, se usa HYG/IEF)")
         if 'btc' in reg:
             _b = reg['btc']
-            _txt = f"BTC ${_b['nivel']:,.0f} ({_b['chg_7d_pct']:+}%/7d"
-            if 'chg_finde_pct' in _b: _txt += f", finde {_b['chg_finde_pct']:+}%"
+            _txt = (f"BTC ${_b['nivel']:,.0f} (sesion {_b['fecha_sesion']} {_b['chg_sesion_pct']:+}%, "
+                    f"7d {_b['chg_7d_pct']}%, despues de la sesion {_b['chg_post_pct']:+}%")
             partes.append(_txt + ')')
         if 'curva' in reg and reg['curva'].get('pendientes_pb'):
             _p = reg['curva']['pendientes_pb']
@@ -4174,6 +4207,21 @@ def bloque_macro(data):
                           f'{cred.get("chg_20s_pct"):+}% en 20 sesiones | '
                           f'{cred.get("chg_1d_pct"):+}% hoy '
                           f'(diferenciales high-yield tensionandose)\n')
+        # P108 (05/12/2026) — BTC llega SIEMPRE al prompt como contexto, anclado a la sesion
+        # procesada. Antes no llegaba nunca: el -9,1% del 03/12 y el -15,6% del 04/12 pasaron
+        # sin una palabra en el informe.
+        _b = reg.get('btc') or {}
+        if _b.get('chg_sesion_pct') is not None:
+            _7d = f"{_b['chg_7d_pct']:+}%" if _b.get('chg_7d_pct') is not None else 'n/d'
+            macro_txt += (f"- {'ALERTA — ' if _b.get('alerta') else ''}BITCOIN (contexto de apetito de riesgo; "
+                          f"cotiza 24/7 y NO entra en el score): ${_b['nivel_sesion']:,.0f} al cierre de la sesion "
+                          f"procesada | {_b['chg_sesion_pct']:+}% frente a la sesion de bolsa anterior | "
+                          f"{_7d} en 7 dias | {_b['chg_post_pct']:+}% desde la sesion hasta esta ejecucion "
+                          f"(${_b['nivel']:,.0f}). "
+                          + ('Movimiento de 5% o mas: mencionalo en MERCADO con estas cifras como dato de '
+                             'apetito de riesgo, sin atribuirle causa ni proyectarlo a las acciones.\n'
+                             if _b.get('alerta') else
+                             'Sin movimiento relevante: NO lo menciones en el informe.\n'))
         # NUEVO (11/07) — estructura de indices vs MM50: solo llega al prompt con disparo
         # (cruce reciente o test del nivel); sin disparo, silencio por codigo.
         idx50 = macro.get('indices_mm50', {})
