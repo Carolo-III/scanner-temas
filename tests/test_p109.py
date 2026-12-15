@@ -9,7 +9,7 @@ SRC = inspect.getsource(s)
 def test_seccion_de_seguimiento_renombrada():
     assert 'titulada exactamente "SEGUIMIENTO DE SETUPS DEL SISTEMA"' in SRC
     assert 'titulada exactamente "SEGUIMIENTO DE POSICIONES ABIERTAS"' not in SRC
-    assert 'PROHIBIDO hablar de «tu cartera»' in SRC
+    assert 'PROHIBIDO hablar de «cartera»' in SRC
 
 
 def test_reglas_de_coherencia_con_el_indice():
