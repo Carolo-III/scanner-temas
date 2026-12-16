@@ -4677,12 +4677,25 @@ def bloque_setups(valid, fundamentales):
                            'fib0.618_post_correccion': 'objetivo acotado a un retroceso del 61.8% de la caida previa (no al maximo de 52s, invalidado por una correccion >20% posterior)',
                            'fib0.764_post_correccion_sin_atr': 'objetivo acotado a un retroceso del 76.4% de la caida previa (maximo de 52s invalidado por correccion >20%; sin ATR disponible para alternativa)',
                            'atr_proyectado_post_correccion': 'objetivo proyectado por rango medio (ATR), ya que ni el maximo de 52s ni los retrocesos de Fibonacci de la caida previa dejaban margen suficiente'}.get(tm)
+            # P111 — si el R/B es 5.0 lo que fija el objetivo es el TOPE 5R, no el metodo del
+            # techo: el 16/12 BWXT (167.22 = 128.92 + 5x7.66) salio a la vez «acotado a 5R» y
+            # «acotado al 76.4%», contradictorio. El metodo pasa a ser solo el techo tecnico.
+            if etiqueta_tm and _tope_5r_activo(v):
+                etiqueta_tm = ('objetivo fijado por el TOPE de 5R del sistema; el techo tecnico del metodo ('
+                               + etiqueta_tm.replace('objetivo acotado a ', '').replace('objetivo proyectado por ', '')
+                               + ') queda POR ENCIMA del objetivo y no es lo que lo limita')
             if etiqueta_tm: summary+=f' | OBJETIVO: {etiqueta_tm}'
         # PUNTO 11 — Volume Profile aproximado: POC como referencia de soporte/resistencia
         # institucional, y aviso explicito cuando entry_lo coincide con VAL (confirma el pullback)
         vprof = v.get('vol_profile')
         if vprof:
             summary+=f' | POC:${vprof["poc"]} VAH:${vprof["vah"]} VAL:${vprof["val"]}'
+            # P111 — el 16/12 el VAL de BWXT (122.61) se describio «por debajo del stop» (121.26):
+            # se dice explicitamente donde queda el VAL respecto al stop.
+            _stp = (v.get('entry_range') or {}).get('stop')
+            if _stp is not None and vprof.get('val') is not None:
+                summary += (f' (VAL por ENCIMA del stop ${_stp})' if vprof['val'] > _stp
+                            else f' (VAL por DEBAJO del stop ${_stp})')
             if vprof.get('confirma_pullback'):
                 # P67 — se describe la posicion REAL del VAL, no una coincidencia asumida.
                 _pos = vprof.get('val_posicion')
@@ -5143,7 +5156,7 @@ def construir_prompt(data, externos=None):
         for v in descartados_por_earnings:
             summary+=f'- {v["ticker"]} [{v.get("group") or "sector desconocido"}]: earnings en {v["dias_earnings"]} dias ({v["earnings_date"]})\n'
     summary += bloque_extendidos(values)
-    summary+=f'\nFuertes:{len(strong)} Emergentes:{len(emerging)} Sin momentum:{len(weak)} Setups:{len(valid)}\n'
+    summary+=f'\nTEMAS (grupos, no valores ni candidatos) — fuertes:{len(strong)} emergentes:{len(emerging)} sin momentum:{len(weak)} | Setups validos:{len(valid)}\n'   # P111
     # PUNTO 10 + NUEVO (27/06) — alertas de seguimiento: CMF deteriorado (señal blanda) y/o
     # Supertrend ya bajista (señal dura: el precio ya cruzo el nivel dinamico de stop)
     summary += bloque_seguimiento(data)
@@ -5162,7 +5175,7 @@ def construir_prompt(data, externos=None):
         'Cuando menciones un indicador tecnico (RSI, ADX, SCT, CMF, MM50, etc.) explica brevemente en la misma frase que implica ese valor concreto para la decision. '
         'Para cada setup de entrada, integra el contexto fundamental (PER, margen, ROE, crecimiento) con el tecnico: explica si la valoracion apoya o cuestiona la entrada tecnica. '
         'Si el PER forward es elevado (>40x) pero el crecimiento de ingresos es alto (>30%), mencionalo como valoracion de crecimiento que requiere gestion de riesgo estricta. '
-        'Si el R/B de un setup es exactamente 1:5.0, indica brevemente que el objetivo esta acotado al tope maximo del sistema (5R) y que la distancia tecnica real hasta el maximo de 52 semanas es mayor — el techo real sigue siendo informacion util aunque no sea el objetivo del trade. '
+        'Si el R/B de un setup es exactamente 1:5.0, indica brevemente que el objetivo esta acotado al tope maximo del sistema (5R) y que la distancia hasta el techo tecnico real (el maximo de 52 semanas, o el que indique la marca OBJETIVO si lo hay) es mayor; no digas en ese caso que el objetivo lo fija otro metodo (P111) — el techo real sigue siendo informacion util aunque no sea el objetivo del trade. '
         'EV/EBITDA<10x=valoracion razonable, >20x=cara. EPSgrowth>20% justifica multiples elevados. Si EPS forward>EPS trailing la empresa acelera beneficios. '
         'Si CMF<0 y ADX>25 advierte de divergencia bajista (presion vendedora mientras el precio sube) — el scanner ya ha penalizado el SCT pero Claude debe mencionarlo explicitamente sin atribuirlo a instituciones especificas. '
         'Si el margen neto es negativo, mencionalo brevemente pero sin descartar el setup si el momentum es solido. '
@@ -5193,7 +5206,8 @@ def construir_prompt(data, externos=None):
         # seguidos; mientras el ranking estaba roto (huecos del RSI y R/B saturado) a veces
         # acertaba al relegar candidatos, pero con el ranking arreglado el orden es el del sistema.
         'ORDEN OBLIGATORIO: presenta los setups en la seccion ENTRADAS y en la tabla EXACTAMENTE en el orden en que aparecen en los datos, que es el del RANKING de mayor a menor. NO los reordenes por tu propio criterio ni los agrupes por sector o por tipo. Si un candidato bien clasificado tiene un riesgo particular (RSI alto, resultados cerca, Supertrend roto), dilo en su parrafo y en la conclusion, pero sin cambiar su posicion. '
-        'PUNTO 17 — CORRELACION ENTRE CANDIDATOS: si aparece el bloque CORRELACION ENTRE CANDIDATOS, usalo para evaluar los CANDIDATOS tomados juntos (no la cartera del lector, que el sistema no conoce — P109), no cada idea aislada. Correlacion >=0.70 entre dos candidatos significa que en la practica son una sola apuesta con dos nombres: si ambos se toman, la diversificacion real es menor de lo que aparenta y una misma sorpresa macro (tipos, growth, sector) golpea a la vez a ambos. Las betas indican la sensibilidad de cada candidato al mercado: beta agregada alta = candidatos que, juntos, amplifican al SPY. Integra esta lectura en un parrafo breve dentro de la CONCLUSION (o en RIESGOS DEL ESCENARIO si hay AVISO CONCENTRACION), nombrando los pares concretos y su correlacion. Si hay CONCENTRACION SECTORIAL (dos o mas candidatos del mismo tema), menciona que comparten motor sectorial. Esta informacion es CONTEXTO DE CONJUNTO: NO invalida ni recalcula el RIESGO ni el RANKING individual de ningun setup, y NO debe usarse para descartar candidatos — solo para advertir sobre tomarlos simultaneamente y sugerir, si aplica, dimensionar considerando la correlacion. Si el bloque no aparece, no menciones correlaciones ni betas, ni tampoco su ausencia (P110). En TODO el informe, PROHIBIDO atribuir a un valor una beta, una correlacion o la etiqueta «beta alta» si ese dato no viene en los datos (P110). '
+        + (_PUNTO17_TXT if 'CORRELACION ENTRE CANDIDATOS (' in summary else '') +   # P111: solo si hay bloque
+        'BETA Y CORRELACION (P110): en TODO el informe, PROHIBIDO atribuir a un valor una beta, una correlacion o la etiqueta «beta alta» si ese dato no viene en los datos, y PROHIBIDO comentar que no hay correlaciones o concentracion que evaluar (P111). '
         'PUNTO 18 — PULLBACK EN SOBRECOMPRA: si un setup lleva la marca AVISO: PULLBACK CON RSI EN SOBRECOMPRA, significa que el valor cotiza cerca de su media movil de referencia PERO su RSI sigue >=70: el retroceso ha sido tan superficial que no ha aliviado la sobrecompra, por lo que hablar de "pullback de calidad" no es convincente. Redactalo con ese matiz explicito (retroceso minimo, momentum aun sobrecalentado, mayor probabilidad de que la correccion no haya terminado) y evita presentarlo como una entrada de libro en soporte. La marca NO cambia el RIESGO ni el RANKING calculados — es un matiz de calidad del setup que el lector debe conocer. Si ningun setup lleva la marca, no menciones este concepto. '
         'PUNTO 19/31 — DESGLOSE DEL RANKING (pesos desde el P103, 07/11/2026): cada setup incluye junto al RANKING su desglose entre parentesis (SCT x/50 + sector x/25 + CMF x/25; los tres componentes suman exactamente el ranking). El R/B YA NO PUNTUA en el ranking: solo es un filtro (minimo 1:2). El componente SECTOR (hasta 25 puntos) refleja el % de valores del sector que cotizan sobre su MM200: un sector con el 80% de sus miembros sobre la MM200 puntua 20/25 (0.80 × 25); mide fortaleza estructural del sector, no calidad tecnica individual. Usalo cuando compares candidatos entre si. No recites el desglose completo de cada setup — usalo para fundamentar comparaciones concretas. NUNCA inventes pesos ni componentes distintos de los tres dados. '
         'PUNTO 21 — PUT/CALL DE CBOE: si aparece el bloque PUT/CALL DE CBOE, integra el ratio EQUITY en la lectura de mercado de la seccion 1, en una frase, junto a la amplitud y al VIX: son las tres piezas del estado interno del mercado. Es un indicador de sentimiento CONTRARIO y de CONTEXTO: describe el clima, no genera ni modifica setups, y NUNCA recalcula el RIESGO ni el RANKING de nadie. Usa la lectura de direccion tal y como viene resuelta en el bloque y no la deduzcas tu. Si el bloque avisa de que la serie propia es demasiado corta para dar contexto historico, tienes PROHIBIDO calificar el valor de alto, bajo, extremo, historico o inusual, y tambien compararlo con periodos que no esten en los datos: limitate a decir el nivel y lo que significa su direccion. PERO si el bloque SI trae la linea de percentil, es OBLIGATORIO citarlo: el percentil es lo unico que permite situar el valor de hoy, y describir el nivel sin el desaprovecha el dato. Cita tambien la VARIACION frente a la sesion anterior cuando aparezca, con la direccion tal y como viene escrita: un salto grande en una sola sesion suele ser mas informativo que el nivel, y un ratio que SUBE es sentimiento moviendose hacia el miedo aunque el nivel siga siendo bajo. Cuando el sentimiento contradiga a la amplitud (por ejemplo complacencia en opciones con amplitud deteriorandose), señalalo — pero SOLO si la calificacion del bloque dice COMPLACENCIA o MIEDO; con calificacion NEUTRAL no hay divergencia de sentimiento que señalar: esa divergencia es justo lo que aporta el indicador. Si el bloque no aparece, no menciones put/call ni sentimiento de opciones. '
@@ -5208,6 +5222,19 @@ def construir_prompt(data, externos=None):
 # P110 (15/12/2026) — el 15/12 el modelo escribio «SEGUIMIENTO DE SETUPS DEL SYSTEMA» pese a
 # pedirse el titulo «exactamente». El titulo de esa seccion lo fija el codigo.
 TITULO_SEGUIMIENTO = '## SEGUIMIENTO DE SETUPS DEL SISTEMA'
+
+# P111 (17/12/2026) — la instruccion del PUNTO 17 iba en el prompt aunque no hubiera bloque
+# de correlacion, y el modelo comentaba su ausencia (15/12 y 16/12: «con un unico candidato no
+# cabe hablar de concentracion de cartera»). Ahora solo entra si hay bloque (>=2 candidatos).
+_PUNTO17_TXT = 'PUNTO 17 — CORRELACION ENTRE CANDIDATOS: si aparece el bloque CORRELACION ENTRE CANDIDATOS, usalo para evaluar los CANDIDATOS tomados juntos (no la cartera del lector, que el sistema no conoce — P109), no cada idea aislada. Correlacion >=0.70 entre dos candidatos significa que en la practica son una sola apuesta con dos nombres: si ambos se toman, la diversificacion real es menor de lo que aparenta y una misma sorpresa macro (tipos, growth, sector) golpea a la vez a ambos. Las betas indican la sensibilidad de cada candidato al mercado: beta agregada alta = candidatos que, juntos, amplifican al SPY. Integra esta lectura en un parrafo breve dentro de la CONCLUSION (o en RIESGOS DEL ESCENARIO si hay AVISO CONCENTRACION), nombrando los pares concretos y su correlacion. Si hay CONCENTRACION SECTORIAL (dos o mas candidatos del mismo tema), menciona que comparten motor sectorial. Esta informacion es CONTEXTO DE CONJUNTO: NO invalida ni recalcula el RIESGO ni el RANKING individual de ningun setup, y NO debe usarse para descartar candidatos — solo para advertir sobre tomarlos simultaneamente y sugerir, si aplica, dimensionar considerando la correlacion. '
+
+def _tope_5r_activo(v):
+    """P111 — True si el objetivo del setup esta topado en 5R (R/B = 5.0)."""
+    rr = (v.get('entry_range') or {}).get('rr')
+    try:
+        return rr is not None and float(rr) >= 4.99
+    except (TypeError, ValueError):
+        return False
 
 def normalizar_titulos_informe(analisis):
     if not isinstance(analisis, str):
