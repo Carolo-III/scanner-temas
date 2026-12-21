@@ -2264,19 +2264,32 @@ def get_calendario_macro():
     incluido; candidato para el refresco anual si se echa en falta.
     REFRESCO ANUAL: en diciembre, sustituir por las fechas del año siguiente desde
     las mismas fuentes (el calendario FOMC 2027 ya esta publicado en la misma URL).
+    P112 (19/12/2026) — añadidas las fechas de 2027, contrastadas ese dia con las tres
+    URLs de arriba. Se conservan las de 2026 (el P104 necesita reconocer el evento de la
+    sesion procesada). El calendario FOMC 2027 publicado trae OCHO reuniones y la ultima
+    es la del 16-17/11 (la del 26-27/10 figura como reunion de estrategia); no hay
+    reunion de diciembre en la pagina a esa fecha: revisarlo en el refresco de 2028.
     """
     return {
         'FOMC (decision de tipos)': [
             '2026-01-28', '2026-03-18', '2026-04-29', '2026-06-17',
-            '2026-07-29', '2026-09-16', '2026-10-28', '2026-12-09'],
+            '2026-07-29', '2026-09-16', '2026-10-28', '2026-12-09',
+            '2027-01-27', '2027-03-17', '2027-04-28', '2027-06-09',
+            '2027-07-28', '2027-09-15', '2027-10-27', '2027-11-17'],
         'IPC (CPI, 08:30 ET)': [
             '2026-01-13', '2026-02-13', '2026-03-11', '2026-04-10',
             '2026-05-12', '2026-06-10', '2026-07-14', '2026-08-12',
-            '2026-09-11', '2026-10-14', '2026-11-10', '2026-12-10'],
+            '2026-09-11', '2026-10-14', '2026-11-10', '2026-12-10',
+            '2027-01-13', '2027-02-11', '2027-03-10', '2027-04-13',
+            '2027-05-12', '2027-06-10', '2027-07-14', '2027-08-11',
+            '2027-09-14', '2027-10-14', '2027-11-10', '2027-12-10'],
         'NFP (Employment Situation, 08:30 ET)': [
             '2026-01-09', '2026-02-11', '2026-03-06', '2026-04-03',
             '2026-05-08', '2026-06-05', '2026-07-02', '2026-08-07',
-            '2026-09-04', '2026-10-02', '2026-11-06', '2026-12-04'],
+            '2026-09-04', '2026-10-02', '2026-11-06', '2026-12-04',
+            '2027-01-08', '2027-02-05', '2027-03-05', '2027-04-02',
+            '2027-05-07', '2027-06-04', '2027-07-02', '2027-08-06',
+            '2027-09-03', '2027-10-08', '2027-11-05', '2027-12-03'],
     }
 
 HORA_PUBLICACION_ET = {'FOMC': 14, 'IPC': 9, 'NFP': 9}   # hora ET a partir de la cual el dato YA se conocio
@@ -2787,6 +2800,26 @@ def get_putcall_cboe():
         _traza('putcall/historial', _e)
     return salida
 
+def _aviso_fecha_putcall(fecha_cboe, fecha_sesion):
+    """P112 (19/12/2026) — Cboe publica el put/call con una sesion de retraso. El informe del
+    18/12 escribio «el put/call bajo desde 0,69» sin fecha: 0,58 era el cierre del 17/12 y
+    0,69 el del 16/12, y el lector lo leyo como dato del dia. El prompt ya traia la fecha
+    en la cabecera del bloque, pero el modelo no la trasladaba. Devuelve '' si coinciden o
+    si falta alguna de las dos fechas.
+    """
+    if not fecha_cboe or not fecha_sesion or fecha_cboe == fecha_sesion:
+        return ''
+    try:
+        _f = pd.Timestamp(fecha_cboe).strftime('%d/%m')
+        _s = pd.Timestamp(fecha_sesion).strftime('%d/%m')
+    except Exception:
+        return ''
+    return (f'- FECHA DEL DATO: este put/call es del cierre del {_f}, NO de la sesion procesada ({_s}), '
+            f'porque Cboe publica con una sesion de retraso. Al citarlo es OBLIGATORIO escribir '
+            f'«put/call del cierre del {_f}», y su variacion es la de esa sesion frente a la anterior, '
+            f'no la de hoy.\n')
+
+
 def _texto_putcall():
     """P85 (05/09/2026) — put/call de Cboe al prompt.
 
@@ -2810,6 +2843,7 @@ def _texto_putcall():
     txt = (f'PUT/CALL DE CBOE (sentimiento de opciones, cierre del '
            f'{_fecha_pc or "ultima sesion publicada"}):\n'
            '- ' + ' | '.join(f'{k}={v}' for k, v in sorted(actual.items())) + '\n')
+    txt += _aviso_fecha_putcall(_fecha_pc, _FECHA_SESION_CURVA.get('fecha'))   # P112
     eq = actual.get('equity')
     hist = [e for e in (_PUTCALL_CACHE.get('historial') or []) if e.get('equity') is not None]
     # P90 (22/09/2026) — con percentil disponible, la CALIFICACION del nivel sale del percentil
@@ -4446,6 +4480,46 @@ def es_vencimiento_mensual(fecha_iso):
     return f.month not in (3, 6, 9, 12) and f.weekday() == 4 and 15 <= f.day <= 21
 
 
+UMBRAL_CONCENTRACION_STOPS = 0.40   # P112 — cuota minima de un grupo sobre los stops de la ventana
+MIN_STOPS_CONCENTRACION = 5         # P112 — por debajo no hay muestra para hablar de concentracion
+
+
+def _texto_concentracion_stops(resoluciones):
+    """P112 (19/12/2026) — recuento por grupo de TODOS los stops de la ventana y veredicto
+    de concentracion resuelto aqui, no en el prompt (leccion del P33/P82).
+
+    MOTIVO. El 17 y el 18/12 el informe escribio «la concentracion de stops en Utilities
+    (PEG, EIX, NEE...)»: en la ventana habia 27 stops, 6 de Industriales, 5 de Consumo
+    Discrecional y solo 3 de Utilities. El prompt detallaba las 10 resoluciones de MAYOR
+    magnitud sin grupo y el resto solo como numero, asi que el modelo dedujo el sector del
+    nombre y generalizo desde una submuestra sesgada (los stops del -6% eran los mayores).
+    """
+    stops = [r for r in (resoluciones or []) if r.get('resultado') == 'stop']
+    if not stops:
+        return ''
+    cuenta = {}
+    for r in stops:
+        g = r.get('group') or 'sector desconocido'
+        cuenta[g] = cuenta.get(g, 0) + 1
+    orden = sorted(cuenta.items(), key=lambda kv: (-kv[1], kv[0]))
+    n = len(stops)
+    txt = (f'RECUENTO POR GRUPO DE TODOS LOS STOPS DE LA VENTANA ({n}): '
+           + ', '.join(f'{g} {c}' for g, c in orden) + '.\n')
+    g0, c0 = orden[0]
+    empatado = len(orden) > 1 and orden[1][1] == c0
+    if n >= MIN_STOPS_CONCENTRACION and not empatado and c0 / n >= UMBRAL_CONCENTRACION_STOPS:
+        txt += (f'CONCENTRACION DE STOPS: {g0} reune {c0} de {n} stops ({round(100 * c0 / n)}%). '
+                'Puedes mencionarla con esas cifras.\n')
+    else:
+        txt += (f'SIN CONCENTRACION SECTORIAL DE STOPS: ningun grupo reune el '
+                f'{round(100 * UMBRAL_CONCENTRACION_STOPS)}% de los stops de la ventana. '
+                'Tienes PROHIBIDO hablar de concentracion de stops en un sector.\n')
+    txt += ('Este recuento es la UNICA base para hablar del reparto sectorial de los stops: las lineas '
+            'detalladas son solo las de mayor magnitud y no representan la ventana, y el sector se '
+            'toma del corchete, nunca del nombre de la empresa.\n')
+    return txt
+
+
 def bloque_seguimiento(data):
     """PUNTO 49 (06/08/2026) — texto de SEGUIMIENTO: alertas abiertas y resoluciones.
 
@@ -4524,7 +4598,10 @@ def bloque_seguimiento(data):
             # no el marcaje a mercado de hoy: la posicion ya estaba cerrada.
             _pr = r.get('precio_resolucion', r.get('precio_actual'))
             _rr = r.get('ret_pct_resolucion', r.get('ret_pct'))
-            summary += (f'- {r["ticker"]}: setup del {r["fecha_setup"]} ({r["dias"]}d) | {que} | '
+            # P112 — el grupo viaja en cada linea: sin el, el 17 y el 18/12 el modelo DEDUJO
+            # el sector del nombre (prohibido por el P106) y declaro «concentracion en
+            # Utilities» desde las 10 resoluciones de mayor magnitud.
+            summary += (f'- {r["ticker"]} [{r.get("group") or "sector desconocido"}]: setup del {r["fecha_setup"]} ({r["dias"]}d) | {que} | '
                         f'Entrada ${r["precio_entrada"]} -> ${_pr} (al resolverse '
                         f'{r.get("fecha_deteccion", "?")}) | Ret: {_rr}%\n')
         if not recientes:
@@ -4536,6 +4613,7 @@ def bloque_seguimiento(data):
             summary += (f'RESTO (ya reportadas antes o de menor magnitud, NO las detalles una por una): '
                         f'ademas, en la ventana de seguimiento se han producido otros {len(_st)} stops, {len(_tg)} objetivos '
                         f'y {len(_cd)} caducados ya resueltos. Resumelas en UNA sola frase.\n')
+        summary += _texto_concentracion_stops(resoluciones)   # P112
         summary += ('Menciona SIEMPRE estas resoluciones en la seccion de seguimiento, con una linea por '
                     'valor, ANTES de las alertas sobre setups en seguimiento. Un stop alcanzado es la '
                     'informacion mas accionable del informe. SOLO si un mismo ticker aparece en esta lista '
