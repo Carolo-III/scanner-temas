@@ -14,7 +14,7 @@ def test_calendario_bien_formado(sc):
         assert len(fechas) >= 8, f'{evento}: solo {len(fechas)} fechas'
         parseadas = [pd.Timestamp(f) for f in fechas]
         assert parseadas == sorted(parseadas), f'{evento}: fechas desordenadas'
-        assert all(f.year == 2026 for f in parseadas)
+        assert all(f.year in (2026, 2027) for f in parseadas)   # P112: añadido 2027
         assert all(f.dayofweek < 5 for f in parseadas), f'{evento}: fecha en fin de semana'
 
 def test_fechas_ancla_conocidas(sc):
@@ -46,7 +46,7 @@ def test_fin_de_semana_no_infla_distancia(sc):
     assert any(e['evento'].startswith('NFP') and e['dias_habiles'] == 1 for e in evs)
 
 def test_calendario_agotado_avisa(sc, capsys):
-    evs = sc.check_eventos_macro(umbral_dias=2, hoy='2027-03-01')
+    evs = sc.check_eventos_macro(umbral_dias=2, hoy='2028-03-01')   # P112: calendario hasta dic-2027
     assert evs == []
     assert 'AVISO CALENDARIO MACRO' in capsys.readouterr().out
 
