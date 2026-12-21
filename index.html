@@ -108,7 +108,7 @@ body{background:var(--bg);color:var(--t);font-family:var(--font);font-size:14px;
   <div class="htitle">TEMAS <span>EMERGENTES</span></div>
   <div class="hts" id="ts">Cargando datos...</div>
   <div class="spy-strip" id="spy-strip">SPY <span id="spy-1w"></span> esta semana &middot; <span id="spy-1m"></span> este mes &middot; <span id="spy-estado"></span></div>
-  <div class="macro-strip" id="macro-strip">VIX <span id="m-vix"></span> &middot; DXY <span id="m-dxy"></span> &middot; US10Y <span id="m-usy"></span>%</div>
+  <div class="macro-strip" id="macro-strip">VIX <span id="m-vix"></span> &middot; DXY <span id="m-dxy"></span> &middot; US10Y <span id="m-usy"></span></div>
 </div>
 <div class="tabs">
   <button class="tab active" id="btn-temas" onclick="sp('temas')">Temas</button>
@@ -338,7 +338,13 @@ function renderAll(data,history){
     }
     document.getElementById('m-vix').innerHTML=fmMacro(vix.current,vix.chg_pct,true);
     document.getElementById('m-dxy').innerHTML=fmMacro(dxy.current,dxy.chg_pct,false);
-    document.getElementById('m-usy').innerHTML=fmMacro(usy.current,usy.chg_pct,false);
+    // P113 — el 10 años en % y su variacion en puntos basicos (antes «5.01 (+0.6%)%»)
+    (function(){
+      var c=usy.current, pb=(usy.chg!==undefined&&usy.chg!==null)?Math.round(usy.chg*100):null;
+      if(!c){document.getElementById('m-usy').innerHTML='-';return;}
+      var col=(pb===null||pb>=0)?'#06D6A0':'#EF476F';
+      document.getElementById('m-usy').innerHTML='<span style="color:'+col+';font-weight:600">'+c+'%'+(pb!==null?' ('+(pb>=0?'+':'')+pb+' pb)':'')+'</span>';
+    })();
     document.getElementById('macro-strip').style.display='block';
   }
 
