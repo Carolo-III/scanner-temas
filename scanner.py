@@ -4302,6 +4302,27 @@ def bloque_macro(data):
     return macro_txt
 
 
+def _texto_direccion_mm20(previa, actual):
+    """P115 (23/12/2026) — direccion de la amplitud rapida resuelta aqui, no en el prompt.
+
+    El informe del 22/12 escribio que la participacion de corto plazo «no se esta enfriando»
+    con el % sobre MM20 cayendo de 44.4 a 43.1. La causa era nuestra: el PUNTO 20 definia
+    «enfriarse» como MM20 por debajo de MM50, que es un NIVEL, no una direccion.
+    """
+    if not all(isinstance(x, (int, float)) for x in (previa, actual)):
+        return ''
+    dif = round(actual - previa, 1)
+    if dif > 0:
+        lectura = f'SUBE {dif} puntos ({previa} -> {actual}): la participacion de corto plazo aumenta'
+    elif dif < 0:
+        lectura = f'BAJA {-dif} puntos ({previa} -> {actual}): la participacion de corto plazo se enfria'
+    else:
+        lectura = f'SIN CAMBIO ({actual}): la participacion de corto plazo ni aumenta ni se enfria'
+    return (f'- DIRECCION DE LA AMPLITUD RAPIDA (% sobre MM20 frente a la sesion previa): {lectura}. '
+            'Es el cambio de UNA sesion, no una tendencia. Usa esta lectura TAL CUAL y no la '
+            'contradigas.\n')
+
+
 def bloque_amplitud(data):
     """PUNTO 48 (06/08/2026) — texto del bloque AMPLITUD DE MERCADO del prompt.
 
@@ -4441,6 +4462,7 @@ def bloque_amplitud(data):
                             f'DIRECCION: una amplitud debil que mejora NO es "deterioro"; describe '
                             f'ambas cosas y no llames deterioro a lo que es un nivel bajo en '
                             f'recuperacion. Usa esta lectura TAL CUAL.\n')
+        breadth_txt += _texto_direccion_mm20(_pv.get('pct_sobre_mm20'), breadth.get('pct_sobre_mm20'))   # P115
         # P90 — aviso de vencimiento trimestral (triple witching). El 18/09 el RVOL de los
         # setups (DVN 3.65x, TXN 3.48x) salia de rolo y cierre de posiciones, y el informe lo
         # leyo como conviccion institucional. DVN toco stop a la sesion siguiente.
@@ -4877,6 +4899,24 @@ _REGLA_METRICAS_FUND = ('METRICAS FUNDAMENTALES: cita SOLO las que aparecen en l
                         'candidato. Cualquier otra (por ejemplo ROIC o EPS trimestral) NO EXISTE en estos '
                         'datos: no la menciones, ni la estimes, ni la presentes como «implicita».')
 
+# P115 (23/12/2026) — el informe del 22/12 publico «$ORCL destaca con 1.08... corrijo: $ORCL
+# tiene beta 2.16». Regla en el prompt y aviso en el log; el texto NO se retoca por codigo,
+# porque borrar a ciegas podria dejar la cifra equivocada en lugar de la buena.
+_REGLA_TEXTO_FINAL = ('TEXTO FINAL: el informe se publica tal cual. Comprueba cada cifra en los datos ANTES de '
+                      'escribirla y no dejes a la vista rectificaciones, dudas ni borradores.')
+
+
+def avisos_autocorreccion(analisis):
+    """P115 — fragmentos donde el modelo se rectifica a la vista del lector (lista, o [])."""
+    if not isinstance(analisis, str):
+        return []
+    import re as _re
+    patron = (r'\b(?:me\s+)?(?:corrijo|rectifico)\b|\bmejor dicho\b|\bfe de erratas\b|'
+              r'\bperd[oó]n\s*[,:]|\bcorrecci[oó]n\s*:')
+    return [' '.join(analisis[max(0, m.start() - 50):m.end() + 50].split())
+            for m in _re.finditer(patron, analisis, flags=_re.I)]
+
+
 MAX_RESOLUCIONES_DETALLADAS = 10   # P54: tope de resoluciones que se detallan en el prompt
 
 def recolectar_datos_candidatos(valid, fundamentales):
@@ -5269,6 +5309,7 @@ def construir_prompt(data, externos=None):
         'Si el margen neto es negativo, mencionalo brevemente pero sin descartar el setup si el momentum es solido. '
         'IMPORTANTE sobre los datos EPS: el campo "EPS:X->Y" compara el beneficio por accion de los ultimos 12 meses reportados (trailing) con la estimacion de consenso para los proximos 12 meses (forward) — es una ventana anual completa. El campo "EPSgrowth:Z%" es un dato DISTINTO: el crecimiento interanual del ultimo trimestre reportado frente al mismo trimestre del año anterior. Pueden mostrar magnitudes muy diferentes sin ser contradictorios entre si (ej. un trimestre reciente con crecimiento modesto puede coexistir con una proyeccion de aceleracion mayor para el año completo si el consenso espera mejora en los proximos trimestres). Cuando menciones ambos datos, acláralo brevemente para que no parezcan inconsistentes — nunca presentes el EPSgrowth trimestral como si fuera el mismo concepto que el salto trailing->forward, ni viceversa. '
         + _REGLA_METRICAS_FUND + ' '
+        + _REGLA_TEXTO_FINAL + ' '
         'Distingue siempre el tipo de setup tal y como aparece en el campo correspondiente: "Ruptura activa" es una ruptura ya confirmada con precio actual dentro del rango de entrada; "Ruptura pendiente" significa que el precio actual esta por DEBAJO del rango de entrada y hay que esperar a que el valor suba hasta esa zona antes de poder ejecutar — explicalo asi explicitamente, nunca lo trates como una entrada inmediata; "Pullback MM50"/"Pullback MM200" es una correccion hacia una media movil que actua como soporte. No mezcles estos conceptos. '
         'PUNTO 6/14 — EXTENDIDOS, DOS BLOQUES DISTINTOS: los datos separan "EXTENDIDOS — VIGILANCIA ACTIVA" (candidatos reales, con trigger normal "vigilar cuando...") de "EXTENDIDOS — DESCARTADOS POR DISTANCIA EXTREMA" (lista comprimida de tickers con su % sobre MM50, ya evaluados como no viables). Trata cada bloque de forma distinta en la redaccion: para VIGILANCIA ACTIVA, escribe un parrafo breve por candidato explicando el trigger concreto, igual que con un setup normal. Para DESCARTADOS, NO le dediques un parrafo por ticker ni redactes su trigger — menciona el bloque en una sola frase de contexto (ej. "ademas, X, Y y Z cotizan muy por encima de su MM50, demasiado extendidos para una reentrada realista") y, si aporta valor narrativo, usalo para matizar el liderazgo sectorial en la seccion de TEMAS PRIORITARIOS (ej. si varios pertenecen al mismo sector, señala que ese sector esta sobre-extendido a corto plazo). Nunca presentes un ticker de este bloque como oportunidad pendiente de vigilancia. '
         'PUNTO 7 — EARNINGS: hay DOS fuentes distintas de informacion sobre earnings, y NO deben mezclarse en tono ni redaccion. '
@@ -5300,7 +5341,7 @@ def construir_prompt(data, externos=None):
         'PUNTO 18 — PULLBACK EN SOBRECOMPRA: si un setup lleva la marca AVISO: PULLBACK CON RSI EN SOBRECOMPRA, significa que el valor cotiza cerca de su media movil de referencia PERO su RSI sigue >=70: el retroceso ha sido tan superficial que no ha aliviado la sobrecompra, por lo que hablar de "pullback de calidad" no es convincente. Redactalo con ese matiz explicito (retroceso minimo, momentum aun sobrecalentado, mayor probabilidad de que la correccion no haya terminado) y evita presentarlo como una entrada de libro en soporte. La marca NO cambia el RIESGO ni el RANKING calculados — es un matiz de calidad del setup que el lector debe conocer. Si ningun setup lleva la marca, no menciones este concepto. '
         'PUNTO 19/31 — DESGLOSE DEL RANKING (pesos desde el P103, 07/11/2026): cada setup incluye junto al RANKING su desglose entre parentesis (SCT x/50 + sector x/25 + CMF x/25; los tres componentes suman exactamente el ranking). El R/B YA NO PUNTUA en el ranking: solo es un filtro (minimo 1:2). El componente SECTOR (hasta 25 puntos) refleja el % de valores del sector que cotizan sobre su MM200: un sector con el 80% de sus miembros sobre la MM200 puntua 20/25 (0.80 × 25); mide fortaleza estructural del sector, no calidad tecnica individual. Usalo cuando compares candidatos entre si. No recites el desglose completo de cada setup — usalo para fundamentar comparaciones concretas. NUNCA inventes pesos ni componentes distintos de los tres dados. '
         'PUNTO 21 — PUT/CALL DE CBOE: si aparece el bloque PUT/CALL DE CBOE, integra el ratio EQUITY en la lectura de mercado de la seccion 1, en una frase, junto a la amplitud y al VIX: son las tres piezas del estado interno del mercado. Es un indicador de sentimiento CONTRARIO y de CONTEXTO: describe el clima, no genera ni modifica setups, y NUNCA recalcula el RIESGO ni el RANKING de nadie. Usa la lectura de direccion tal y como viene resuelta en el bloque y no la deduzcas tu. Si el bloque avisa de que la serie propia es demasiado corta para dar contexto historico, tienes PROHIBIDO calificar el valor de alto, bajo, extremo, historico o inusual, y tambien compararlo con periodos que no esten en los datos: limitate a decir el nivel y lo que significa su direccion. PERO si el bloque SI trae la linea de percentil, es OBLIGATORIO citarlo: el percentil es lo unico que permite situar el valor de hoy, y describir el nivel sin el desaprovecha el dato. Cita tambien la VARIACION frente a la sesion anterior cuando aparezca, con la direccion tal y como viene escrita: un salto grande en una sola sesion suele ser mas informativo que el nivel, y un ratio que SUBE es sentimiento moviendose hacia el miedo aunque el nivel siga siendo bajo. Cuando el sentimiento contradiga a la amplitud (por ejemplo complacencia en opciones con amplitud deteriorandose), señalalo — pero SOLO si la calificacion del bloque dice COMPLACENCIA o MIEDO; con calificacion NEUTRAL no hay divergencia de sentimiento que señalar: esa divergencia es justo lo que aporta el indicador. Si el bloque no aparece, no menciones put/call ni sentimiento de opciones. '
-        'PUNTO 20 — AMPLITUD TACTICA (MM20 y McClellan): el % sobre MM20 es la version rapida de la amplitud — reacciona en dias, no en semanas: si es claramente inferior al % sobre MM50, la participacion de corto plazo se esta enfriando aunque la estructura de fondo aguante; si lo supera con claridad, hay reaceleracion tactica. El McClellan Oscillator (ratio-adjusted) mide el MOMENTO de la amplitud: positivo = el empuje neto comprador domina, negativo = domina el vendedor, y el cruce de 0 marca el giro; lecturas mas alla de aproximadamente +/-50 indican empuje amplio posiblemente sobreextendido a corto plazo (no es señal operativa, es contexto). Integra ambos en la lectura de AMPLITUD DE MERCADO de la seccion 1 (una o dos frases), coherente con el resto de metricas de amplitud: divergencias entre la amplitud rapida (MM20/McClellan) y la lenta (MM50/MM200) son el matiz mas valioso que puedes señalar. NO recalcules ni modules el RIESGO de setups individuales con estos datos. '
+        'PUNTO 20 — AMPLITUD TACTICA (MM20 y McClellan): el % sobre MM20 es la version rapida de la amplitud — reacciona en dias, no en semanas. Compararlo con el % sobre MM50 es comparar NIVELES (cuantos valores aguantan sobre cada media) y NO dice si la participacion sube o baja: para afirmar que se enfria, se mantiene o se reacelera usa SOLO la linea DIRECCION DE LA AMPLITUD RAPIDA, y si no aparece no afirmes ninguna direccion (P115). El McClellan Oscillator (ratio-adjusted) mide el MOMENTO de la amplitud: positivo = el empuje neto comprador domina, negativo = domina el vendedor, y el cruce de 0 marca el giro; lecturas mas alla de aproximadamente +/-50 indican empuje amplio posiblemente sobreextendido a corto plazo (no es señal operativa, es contexto). Integra ambos en la lectura de AMPLITUD DE MERCADO de la seccion 1 (una o dos frases), coherente con el resto de metricas de amplitud: divergencias entre la amplitud rapida (MM20/McClellan) y la lenta (MM50/MM200) son el matiz mas valioso que puedes señalar. NO recalcules ni modules el RIESGO de setups individuales con estos datos. '
         'PUNTO 23 — EVENTOS MACRO PROGRAMADOS: si aparece el bloque EVENTOS MACRO PROGRAMADOS PROXIMOS, tratalo como la version a escala de mercado del aviso de earnings: son citas binarias (FOMC, IPC, NFP) capaces de provocar gaps de apertura que NINGUN stop tecnico protege, y afectan a todas las posiciones a la vez, no a un ticker. Menciona el evento y su fecha en la seccion de contexto de mercado y añade una frase de prudencia operativa sobre las ENTRADAS NUEVAS (considerar esperar al evento o reducir tamaño si el horizonte del trade lo cruza), con mas enfasis cuanto mas cerca este (HOY o 1 dia habil = maxima cautela). NO recalcules el RIESGO ni el RANKING de setups individuales, NO especules sobre el resultado del evento ni sobre la direccion del mercado tras el dato, y si el bloque no aparece, no menciones eventos macro programados. '
         'PUNTO 33 — TIEMPO ESTIMADO AL OBJETIVO: cada setup puede incluir la línea "Tiempo estimado al objetivo: X-Y sesiones". Es un ORDEN DE MAGNITUD, no una predicción: X supone avance en línea recta (suelo teórico, casi nunca se da) e Y supone un paseo aleatorio con retrocesos. El rango es ancho a propósito. Cítala UNA sola vez por setup, en el párrafo de niveles, SIEMPRE como rango completo y SIEMPRE con la advertencia de que es orientativa. NUNCA cites solo el extremo bajo ni presentes la cifra como plazo esperado. Úsala para contextualizar el R/B a escala (semanas vs meses). Si el dato no aparece, no lo menciones. '
         'ECO DE INSTRUCCIONES (P110): las razones, aclaraciones y prohibiciones de estas instrucciones y de los bloques de datos son para ti, no para el lector. No las transcribas ni las parafrasees en el informe (ni para negarlas): escribe solo lo que los datos de hoy dicen. '
@@ -7025,6 +7066,9 @@ def main():
     # PUNTO 55 — si el informe vino vacio, conservar el anterior en vez de pisarlo.
     analisis, _rescatado, _no_publicar_data = rescatar_analisis_anterior(analisis, _avisos)
     analisis = normalizar_titulos_informe(analisis)   # P110: titulo fijo, no depende del modelo
+    _autoc = avisos_autocorreccion(analisis)          # P115: linea SIEMPRE presente
+    print('  P115 autocorrecciones en el informe: '
+          + (f'⚠️ {len(_autoc)}: ' + ' | '.join(f'«{x}»' for x in _autoc) if _autoc else 'ninguna'))
     if _INFORME_PROVISIONAL and isinstance(analisis, str) and not analisis.startswith(_AVISO_PROVISIONAL):
         analisis = f'**{_AVISO_PROVISIONAL}**\n\n' + analisis   # P107: lo pone el codigo, no el modelo
     history=update_history(all_groups, all_values=sorted(ar,key=lambda x:x['score'] or 0,reverse=True))
