@@ -260,7 +260,7 @@ def test_cobertura_de_la_lista_de_orquestacion():
                   'diagnostico_entorno_fuente',
                   # P107 (01/12/2026) — guarda de la programada: solo actua con
                   # GITHUB_EVENT_NAME == 'schedule'; en Colab no aplica y no lleva espejo.
-                  '_ejecutar_guarda_programada', 'normalizar_titulos_informe',
+                  '_ejecutar_guarda_programada', 'normalizar_titulos_informe', 'avisos_autocorreccion',
                   'construir_entradas_alertas', 'merge_alertas',
                   'construir_entradas_registro', 'merge_registro_setups'}
     sin_vigilar = llamadas_main - ORQUESTACION - auxiliares
