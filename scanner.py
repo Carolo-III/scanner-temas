@@ -574,41 +574,16 @@ def _serie_tramo_historico(clave):
             salida.append(float(v))
     return salida
 
-def _serie_fred(serie_id, dias=200):
-    """P86 — descarga una serie diaria de FRED en CSV. Sin clave y sin dependencias.
-
-    Devuelve lista de floats (mas antiguo primero) o [] si algo falla. FRED publica los
-    festivos como '.', que se descartan. NOTA: la serie va con uno o dos dias de RETRASO
-    respecto al cierre de bolsa, asi que el ultimo valor no es el de la sesion de hoy —
-    esto se advierte en el prompt para que el informe no lo presente como dato del dia.
-    """
-    url = f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={serie_id}'
-    try:
-        r = requests.get(url, timeout=30)
-        if r.status_code != 200:
-            _traza('fred/http', Exception(f'{serie_id} HTTP {r.status_code}'))
-            return []
-        vals = []
-        for linea in r.text.strip().splitlines()[1:]:
-            partes = linea.split(',')
-            if len(partes) < 2:
-                continue
-            try:
-                vals.append(float(partes[-1].strip()))
-            except ValueError:
-                continue          # '.' de festivo o cabecera rara
-        return vals[-dias:]
-    except Exception as e:
-        _traza('fred/descarga', e)
-        return []
-
 _FECHA_SESION_CURVA = {}   # P91 — fecha ISO de la sesion del panel, fijada en el bloque macro
 
 
 def _serie_fred_fechada(serie_id, dias=200):
-    """P91 (24/09/2026) — igual que _serie_fred pero devuelve [(fecha_iso, valor)].
+    """P86/P91 — descarga una serie diaria de FRED en CSV, sin clave: [(fecha_iso, valor)],
+    mas antiguo primero, o [] si algo falla. FRED publica los festivos como '.', que se
+    descartan, y va con uno o dos dias de RETRASO respecto al cierre de bolsa. El P114 retiro
+    _serie_fred, la version sin fechas.
 
-    Necesario para el empalme: sin la fecha del ultimo punto de FRED no hay forma de saber
+    La fecha es necesaria para el empalme: sin la fecha del ultimo punto de FRED no hay forma de saber
     que sesiones propias son POSTERIORES y deben anadirse.
     """
     url = f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={serie_id}'
@@ -704,23 +679,50 @@ def _calc_credito_oas():
     tensionamiento y ESTRECHARSE es apetito de riesgo. Es el signo contrario al del ratio
     HYG/IEF, que sube cuando el credito mejora — por eso conviven mal y hay que ser
     explicito. Asimetrico igual que el sensor anterior: solo alerta la tension.
+
+    P114 (22/12/2026) — se guarda la FECHA del ultimo dato. El 17/12 (SPY +3,3%) el sensor dio
+    389 pb (-2) y el 21/12 dio 365 (-6): los 18 pb que faltan solo encajan con el dia del rally
+    si el dato llega con una sesion de retraso, y sin fecha no habia forma de comprobarlo.
     """
-    hy = _serie_fred(FRED_OAS_HY)
+    _hy_pares = _serie_fred_fechada(FRED_OAS_HY)
+    hy = [v for _f, v in _hy_pares]
     if len(hy) < 21:
         return {}
     nivel_pb = round(hy[-1] * 100, 1)
     chg_20s_pb = round((hy[-1] - hy[-21]) * 100, 1)
     chg_1d_pb = round((hy[-1] - hy[-2]) * 100, 1)
     _niv = _nivel_extremo(hy, alto=True)   # el extremo que importa es el OAS ALTO
-    salida = {'nivel_pb': nivel_pb, 'chg_1d_pb': chg_1d_pb, 'chg_20s_pb': chg_20s_pb,
+    salida = {'fecha': _hy_pares[-1][0],   # P114
+              'nivel_pb': nivel_pb, 'chg_1d_pb': chg_1d_pb, 'chg_20s_pb': chg_20s_pb,
               'nivel_extremo': _niv,
               'alerta': bool(chg_20s_pb >= UMBRAL_OAS_HY_PB
                              or (_niv or {}).get('alerta_nivel'))}
-    ig = _serie_fred(FRED_OAS_IG)
+    _ig_pares = _serie_fred_fechada(FRED_OAS_IG)
+    ig = [v for _f, v in _ig_pares]
     if len(ig) >= 21:
+        salida['ig_fecha'] = _ig_pares[-1][0]   # P114
         salida['ig_nivel_pb'] = round(ig[-1] * 100, 1)
         salida['ig_chg_20s_pb'] = round((ig[-1] - ig[-21]) * 100, 1)
     return salida
+
+def _texto_fecha_oas(fecha_oas, fecha_sesion):
+    """P114 (22/12/2026) — instruccion de fecha para la linea de alerta del OAS. Antes decia
+    siempre «lleva 1-2 dias de retraso», sin la fecha concreta. Sin alguna de las dos fechas
+    se conserva ese aviso generico: nunca se afirma que el dato es de la sesion sin saberlo.
+    """
+    try:
+        _o, _s = pd.Timestamp(fecha_oas), pd.Timestamp(fecha_sesion)
+        if pd.isna(_o) or pd.isna(_s):
+            raise ValueError('falta fecha')
+    except Exception:
+        return ('El dato lleva 1-2 dias de retraso respecto al cierre de bolsa: no lo presentes '
+                'como movimiento de hoy.')
+    if _o.date() == _s.date():
+        return f'El dato es del cierre del {_o:%d/%m}, la sesion procesada.'
+    return (f'FECHA DEL DATO: es del cierre del {_o:%d/%m}, NO de la sesion procesada ({_s:%d/%m}). '
+            f'Al citarlo es OBLIGATORIO escribir «OAS del cierre del {_o:%d/%m}», y no lo presentes '
+            'como movimiento de hoy ni como reaccion a la sesion procesada.')
+
 
 def _calc_macro_regimen(sesion=None):
     """
@@ -951,7 +953,8 @@ def _calc_macro_regimen(sesion=None):
             partes.append("10a z sin dato (FRED no respondio)")
         if 'credito_oas' in reg:
             _o = reg['credito_oas']
-            partes.append(f"OAS HY {_o['nivel_pb']}pb ({_o['chg_20s_pb']:+}pb/20s)")
+            partes.append(f"OAS HY {_o['nivel_pb']}pb ({_o['chg_20s_pb']:+}pb/20s, "
+                          f"dato del {_o.get('fecha') or '?'})")   # P114
             # P90 (22/09/2026) — el OAS IG se descargaba y persistia desde el P86 pero no salia
             # en ningun sitio visible: no tiene alerta propia y solo viajaba dentro de la linea
             # de alerta HY. El 22/09 un analisis externo hablaba de IG ampliandose y no habia
@@ -4233,8 +4236,8 @@ def bloque_macro(data):
                           + _texto_nivel_extremo(oas) +
                           '. AMPLIARSE = tension crediticia (el mercado exige mas prima sobre el Tesoro); '
                           'estrecharse = apetito de riesgo. Mide el credito corporativo en conjunto: no lo '
-                          'atribuyas a ningun sector ni empresa concreta (P110). El dato lleva 1-2 dias de retraso '
-                          'respecto al cierre de bolsa: no lo presentes como movimiento de hoy.\n')
+                          'atribuyas a ningun sector ni empresa concreta (P110). '
+                          + _texto_fecha_oas(oas.get('fecha'), _FECHA_SESION_CURVA.get('fecha')) + '\n')
         cred = reg.get('credito_hyg_ief', {})
         if cred.get('alerta') and not oas:
             macro_txt += (f'- ALERTA DE REGIMEN — CREDITO (ratio HYG/IEF): '
