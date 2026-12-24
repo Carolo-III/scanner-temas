@@ -246,6 +246,68 @@ def spy_health(bench_close, confirm_days=3):
         _traza('spy_health', _e)
         return True, 1.0
 
+COBERTURA_MIN_SESION = 0.50   # P116 — por debajo, la sesion se considera no servida por la fuente
+
+
+def _sesiones_incompletas(close_df, n=15):
+    """P116 (24/12/2026) — fechas ISO de sesiones recientes casi vacias, SIN contar la ultima.
+
+    check_frescura_panel solo mira la ultima fila. El 23/12 esa fila estaba bien y la vacia era
+    la anterior (22/12): nada aviso y el informe comparo el 23/12 con el 21/12.
+    """
+    if close_df is None or len(close_df) < 2:
+        return []
+    cobertura = close_df.iloc[-n:].notna().mean(axis=1)
+    ref = float(cobertura.median())
+    if ref <= 0:
+        return []
+    return [str(pd.Timestamp(f).date()) for f, c in cobertura.iloc[:-1].items()
+            if c < COBERTURA_MIN_SESION * ref]
+
+
+def _detectar_huecos(breadth, macro, previas):
+    """P116 — anota en breadth las sesiones que la fuente no ha servido.
+
+    'huecos': sesiones casi vacias en el panel, o ausentes del todo aunque nuestro historial
+    las tenga cerradas (asi un festivo nunca cuenta como hueco). 'series_desfasadas': series de
+    la cabecera cuyo «anterior» no es de la ultima sesion registrada. Traza SIEMPRE presente.
+    """
+    ultima = breadth.get('fecha_sesion')
+    fechas = _BREADTH_CACHE.get('fechas_panel') or []
+    cierres = [e.get('fecha') for e in previas if e.get('es_cierre') and e.get('fecha')]
+    huecos = set(_BREADTH_CACHE.get('sesiones_incompletas') or [])
+    if fechas:
+        huecos |= {f for f in cierres if fechas[0] <= f < fechas[-1] and f not in fechas}
+    huecos = sorted(huecos)
+    anterior = max([f for f in cierres if not ultima or f < ultima], default=None)
+    nombres = {'^VIX': 'VIX', 'DX-Y.NYB': 'DXY', '^TNX': 'bono a 10 años'}
+    series = []
+    for tk, nombre in nombres.items():
+        fp = ((macro or {}).get(tk) or {}).get('fecha_prev')
+        if fp and anterior and fp < anterior:
+            series.append(nombre)
+    if huecos:
+        breadth['huecos'] = huecos
+    if series:
+        breadth['series_desfasadas'] = series
+    # La sesion inmediatamente anterior es la que decide si las variaciones «de hoy» son de dos dias.
+    breadth['variacion_multisesion'] = bool(series or (huecos and anterior and anterior in huecos))
+    print('  P116 sesiones ausentes en la fuente: ' + (', '.join(huecos) if huecos else 'ninguna')
+          + ' | series con «anterior» desfasado: ' + (', '.join(series) if series else 'ninguna'))
+
+
+def texto_aviso_huecos(breadth):
+    """P116 — aviso para el lector, puesto por el codigo al inicio del informe ('' si no procede)."""
+    b = breadth or {}
+    if not b.get('variacion_multisesion'):
+        return ''
+    dias = ', '.join(f'{pd.Timestamp(f):%d/%m}' for f in b.get('huecos') or [])
+    que = f'la fuente no ha servido la sesion del {dias}' if dias else (
+        'a la fuente le falta la sesion anterior en ' + ', '.join(b.get('series_desfasadas') or []))
+    return (f'⚠️ DATOS INCOMPLETOS — {que}. Las variaciones diarias pueden abarcar dos sesiones y los '
+            'contadores de sesiones pueden quedarse cortos.')
+
+
 def calc_market_breadth(universe_close, bench_close):
     """
     PUNTO 8 — Amplitud de mercado como variable adicional del regimen (informativa,
@@ -282,6 +344,15 @@ def calc_market_breadth(universe_close, bench_close):
         if precios.empty:
             return result
         result['n_valores'] = precios.shape[1]
+
+        # P116 — una sesion servida casi vacia se retira ANTES de calcular: con ella, el
+        # McClellan del 23/12 salio de los pocos tickers que traian dato el 22/12 (-1.7
+        # publicado, por encima de +40 sin esa fila) y activo un modo estres falso.
+        _incompletas = _sesiones_incompletas(precios)
+        if _incompletas:
+            precios = precios[[str(pd.Timestamp(f).date()) not in _incompletas for f in precios.index]]
+        _BREADTH_CACHE['sesiones_incompletas'] = _incompletas
+        _BREADTH_CACHE['fechas_panel'] = [str(pd.Timestamp(f).date()) for f in precios.index[-15:]]
 
         # Ultimo valor VALIDO de cada ticker (no la ultima fila sincronizada del DataFrame
         # completo) — si la fila mas reciente esta incompleta para algunos tickers, cada uno
@@ -1107,7 +1178,8 @@ def get_macro_data():
                     chg     = round(current - prev, 2)
                     chg_pct = round((current/prev - 1)*100, 1)
                     result[tk] = {'current': current, 'prev': prev, 'chg': chg, 'chg_pct': chg_pct,
-                                  'fecha': str(pd.Timestamp(serie.index[-1]).date())}   # P101
+                                  'fecha': str(pd.Timestamp(serie.index[-1]).date()),   # P101
+                                  'fecha_prev': str(pd.Timestamp(serie.index[-2]).date())}   # P116
         # P101 — linea SIEMPRE presente con la fecha de la fila usada para cada serie.
         print(f'  P101 filas macro (sesion {_sesion or "sin referencia"}): ' + ' | '.join(_filas))
         # P104 (08/11/2026) — ESTRUCTURA TEMPORAL DEL VIX: VIX / VIX a 3 meses. Por encima de 1,
@@ -2629,6 +2701,10 @@ def anotar_tendencia_en_breadth(breadth, macro, ts):
     disp_hoy = (breadth.get('dispersion') or {}).get('ratio')
     serie_disp = [e.get('dispersion_ratio') for e in previas] + [disp_hoy]
     serie_mcc = [e.get('mcclellan') for e in previas] + [breadth.get('mcclellan')]
+    try:
+        _detectar_huecos(breadth, macro, previas)   # P116
+    except Exception as _e:
+        _traza('amplitud/huecos', _e)
     dir_d, ses_d = calcular_tendencia(serie_disp)
     dir_m, ses_m = calcular_tendencia(serie_mcc)
     # P90 (22/09/2026) — VARIACION de la amplitud frente a la sesion previa. El 21/09 el
@@ -2823,6 +2899,19 @@ def _aviso_fecha_putcall(fecha_cboe, fecha_sesion):
             f'no la de hoy.\n')
 
 
+def _equity_anterior(hist, eq, fecha_cboe):
+    """P116 (24/12/2026) — put/call de la sesion anterior, elegido por FECHA y no por valor.
+
+    Antes, si el ultimo valor guardado coincidia con el actual se suponia que era la misma
+    sesion. El 21/12 y el 22/12 dieron ambos 0.57 y el informe escribio «sube +0.05 hacia el
+    miedo» comparando con el 18/12. Sin fecha de Cboe se conserva la regla antigua.
+    """
+    if fecha_cboe:
+        previas = [e for e in hist if e.get('fecha') and e['fecha'] < fecha_cboe]
+        return max(previas, key=lambda e: e['fecha'])['equity'] if previas else None
+    return hist[-2]['equity'] if hist[-1].get('equity') == eq else hist[-1]['equity']
+
+
 def _texto_putcall():
     """P85 (05/09/2026) — put/call de Cboe al prompt.
 
@@ -2880,8 +2969,8 @@ def _texto_putcall():
     # y el 11/09 el informe describio 0.67 como "complacencia" sin notar que venia de 0.48:
     # un salto fuerte hacia el MIEDO en una sola sesion, que era la informacion util del dia.
     # A diferencia del nivel, el CAMBIO es interpretable desde la primera sesion de serie.
-    if eq is not None and len(hist) >= 2:
-        _prev = hist[-2]['equity'] if hist[-1].get('equity') == eq else hist[-1]['equity']
+    if eq is not None and len(hist) >= 2 and _equity_anterior(hist, eq, _fecha_pc) is not None:
+        _prev = _equity_anterior(hist, eq, _fecha_pc)   # P116
         _delta = round(eq - _prev, 3)
         if _delta > 0:
             _dir = 'SUBE, es decir el sentimiento se mueve hacia el MIEDO'
@@ -5131,6 +5220,14 @@ def construir_prompt(data, externos=None):
             f'sesion son los datos y advirtiendo de que el mercado ha podido moverse desde '
             f'entonces; no presentes estas cifras como la foto de hoy ni describas los '
             f'movimientos como si fueran de la ultima sesion.\n\n')
+    if texto_aviso_huecos(data.get('breadth')):   # P116
+        _aviso_sesion += (
+            f'{texto_aviso_huecos(data.get("breadth"))} Afecta a la variacion del VIX, el avance/descenso, '
+            'los tipos, el WTI y Bitcoin, y a los retornos de un dia: da el NIVEL y, si citas la '
+            'variacion, di que puede abarcar dos sesiones; tienes PROHIBIDO presentarla como «de hoy» o '
+            '«en la sesion». La linea VARIACION FRENTE A LA SESION PREVIA de la amplitud si es '
+            'fiable: sale de nuestro historial. El aviso al lector ya lo pone el sistema: no lo '
+            'repitas.\n\n')
     # P104 (08/11/2026) — D9: la tendencia de largo plazo como DATO, no como etiqueta.
     _m = data.get('macro', {}) or {}
     _spy_i = (_m.get('indices_mm50') or {}).get('SPY') or {}
@@ -7069,6 +7166,9 @@ def main():
     _autoc = avisos_autocorreccion(analisis)          # P115: linea SIEMPRE presente
     print('  P115 autocorrecciones en el informe: '
           + (f'⚠️ {len(_autoc)}: ' + ' | '.join(f'«{x}»' for x in _autoc) if _autoc else 'ninguna'))
+    _av_huecos = texto_aviso_huecos(breadth)          # P116: lo pone el codigo, no el modelo
+    if _av_huecos and isinstance(analisis, str) and analisis and _av_huecos not in analisis:
+        analisis = f'**{_av_huecos}**\n\n' + analisis
     if _INFORME_PROVISIONAL and isinstance(analisis, str) and not analisis.startswith(_AVISO_PROVISIONAL):
         analisis = f'**{_AVISO_PROVISIONAL}**\n\n' + analisis   # P107: lo pone el codigo, no el modelo
     history=update_history(all_groups, all_values=sorted(ar,key=lambda x:x['score'] or 0,reverse=True))
