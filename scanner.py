@@ -296,6 +296,20 @@ def _detectar_huecos(breadth, macro, previas):
           + ' | series con «anterior» desfasado: ' + (', '.join(series) if series else 'ninguna'))
 
 
+def _btc_variacion_fiable(btc, breadth):
+    """P117 (30/12/2026) — False si falta la sesion anterior y la variacion de BTC abarca dos dias.
+
+    El 23/12 el informe publico «+6,7%, repunto con fuerza» comparando con el 21/12, pese al
+    aviso del P116: avisar al modelo no basto, asi que la cifra deja de entregarse.
+    """
+    return bool(btc) and not (breadth or {}).get('variacion_multisesion')
+
+
+def _cambio_pb(chg):
+    """P117 — el cambio del 10 años viene en puntos porcentuales: 0.02 son 2 pb, no «0.02 pb»."""
+    return f'{round(chg * 100):+d} pb' if isinstance(chg, (int, float)) else '? pb'
+
+
 def texto_aviso_huecos(breadth):
     """P116 — aviso para el lector, puesto por el codigo al inicio del informe ('' si no procede)."""
     b = breadth or {}
@@ -2912,6 +2926,26 @@ def _equity_anterior(hist, eq, fecha_cboe):
     return hist[-2]['equity'] if hist[-1].get('equity') == eq else hist[-1]['equity']
 
 
+def _aviso_hueco_putcall(hist, fecha_cboe):
+    """P117 (30/12/2026) — con que fecha se compara, si nos falta la sesion inmediatamente anterior.
+
+    El put/call del 23/12 no se capturo (ninguna ejecucion coincidio con su publicacion) y el
+    25/12 el informe dio como cambio de una sesion el paso de 0.57 (22/12) a 0.44 (24/12). Las
+    sesiones de bolsa salen del panel, asi que un festivo o un fin de semana no cuentan.
+    """
+    if not fecha_cboe:
+        return ''
+    previas = [e['fecha'] for e in hist if e.get('fecha') and e['fecha'] < fecha_cboe]
+    if not previas:
+        return ''
+    ant = max(previas)
+    if not [f for f in (_BREADTH_CACHE.get('fechas_panel') or []) if ant < f < fecha_cboe]:
+        return ''
+    return (f'OJO: la sesion inmediatamente anterior NO esta registrada; se compara con el cierre del '
+            f'{pd.Timestamp(ant):%d/%m}. Si citas la variacion es OBLIGATORIO decir «desde el {pd.Timestamp(ant):%d/%m}» '
+            'y NO presentarla como cambio de una sesion. ')
+
+
 def _texto_putcall():
     """P85 (05/09/2026) — put/call de Cboe al prompt.
 
@@ -2979,6 +3013,7 @@ def _texto_putcall():
         else:
             _dir = 'no cambia'
         txt += (f'- Variacion frente a la sesion anterior ({_prev}): {_delta:+}. El ratio {_dir}. '
+                + _aviso_hueco_putcall(hist, _fecha_pc) +
                 'La DIRECCION es interpretable aunque la serie sea corta; el nivel no siempre.\n')
     if _pct_pc is not None:
         serie = [e['equity'] for e in hist]
@@ -4273,7 +4308,7 @@ def bloque_macro(data):
             f'DATOS MACRO:\n'
             f'- VIX (miedo): {vix.get("current","?")} (cambio: {vix.get("chg_pct","?")}%)\n'
             f'- DXY (dolar): {dxy.get("current","?")} (cambio: {dxy.get("chg_pct","?")}%)\n'
-            f'- US10Y (bono 10a): {usy.get("current","?")}% (cambio: {usy.get("chg","?")} pb)\n'
+            f'- US10Y (bono 10a): {usy.get("current","?")}% (cambio: {_cambio_pb(usy.get("chg"))})\n'
         )
         # NUEVO (07/07) — alertas de regimen: SOLO se añaden al prompt las series cuyo umbral
         # de velocidad ha disparado (silencio impuesto por codigo: sin disparo, Claude ni ve
@@ -4339,14 +4374,19 @@ def bloque_macro(data):
         _b = reg.get('btc') or {}
         if _b.get('chg_sesion_pct') is not None:
             _7d = f"{_b['chg_7d_pct']:+}%" if _b.get('chg_7d_pct') is not None else 'n/d'
-            macro_txt += (f"- {'ALERTA — ' if _b.get('alerta') else ''}BITCOIN (contexto de apetito de riesgo; "
+            _btc_ok = _btc_variacion_fiable(_b, data.get('breadth'))   # P117
+            _b_alerta = bool(_b.get('alerta')) if _btc_ok else abs(_b.get('chg_post_pct') or 0) >= UMBRAL_BTC_PCT
+            _b_var = (f"{_b['chg_sesion_pct']:+}% frente a la sesion de bolsa anterior" if _btc_ok else
+                      'variacion de la sesion NO DISPONIBLE (falta la sesion anterior en la fuente): no la '
+                      'estimes ni la deduzcas')
+            macro_txt += (f"- {'ALERTA — ' if _b_alerta else ''}BITCOIN (contexto de apetito de riesgo; "
                           f"cotiza 24/7 y NO entra en el score): ${_b['nivel_sesion']:,.0f} al cierre de la sesion "
-                          f"procesada | {_b['chg_sesion_pct']:+}% frente a la sesion de bolsa anterior | "
+                          f"procesada | {_b_var} | "
                           f"{_7d} en 7 dias | {_b['chg_post_pct']:+}% desde la sesion hasta esta ejecucion "
                           f"(${_b['nivel']:,.0f}). "
                           + ('Movimiento de 5% o mas: mencionalo en MERCADO con estas cifras como dato de '
                              'apetito de riesgo, sin atribuirle causa ni proyectarlo a las acciones.\n'
-                             if _b.get('alerta') else
+                             if _b_alerta else
                              'Sin movimiento relevante: NO lo menciones en el informe.\n'))
         # NUEVO (11/07) — estructura de indices vs MM50: solo llega al prompt con disparo
         # (cruce reciente o test del nivel); sin disparo, silencio por codigo.
@@ -4875,7 +4915,7 @@ def bloque_setups(valid, fundamentales):
             if etiqueta_tm and _tope_5r_activo(v):
                 etiqueta_tm = ('objetivo fijado por el TOPE de 5R del sistema; el techo tecnico del metodo ('
                                + etiqueta_tm.replace('objetivo acotado a ', '').replace('objetivo proyectado por ', '')
-                               + ') queda POR ENCIMA del objetivo y no es lo que lo limita')
+                               + ') queda POR ENCIMA del objetivo y no es lo que lo limita. ' + _REGLA_SIN_RECORRIDO)
             if etiqueta_tm: summary+=f' | OBJETIVO: {etiqueta_tm}'
         # PUNTO 11 — Volume Profile aproximado: POC como referencia de soporte/resistencia
         # institucional, y aviso explicito cuando entry_lo coincide con VAL (confirma el pullback)
@@ -5268,12 +5308,14 @@ def construir_prompt(data, externos=None):
     _txt_estres = ''
     if len(_estres) >= 3 and _frescas:
         _txt_estres = ('MODO ESTRES — ' + str(len(_estres)) + ' SEÑALES COINCIDEN: ' + '; '.join(_estres) +
-                       '. ABRE la seccion MERCADO con estas señales; la tendencia de largo plazo va DESPUES, como contexto.\n')
+                       '. EMPIEZA la seccion MERCADO enumerando estas señales (es el orden del texto: no '
+                       'escribas que el mercado, el sistema o la sesion «abre»); la tendencia de largo plazo va DESPUES, como contexto.\n')
     print(f"  P105 modo estres: {len(_estres)} señal(es), {len(_frescas)} del dia"
           + (f": {'; '.join(_estres)}" if _estres else '')
           + (' -> ACTIVO' if (len(_estres) >= 3 and _frescas) else
              (' -> NO activo: ninguna señal es de la sesion' if len(_estres) >= 3 else '')))
-    summary=(f'DATOS — {ts}\n{_cab_spy}\n{_txt_estres}\n'
+    summary=(_texto_sesion((data.get('breadth') or {}).get('fecha_sesion'), ts, _INFORME_PROVISIONAL)
+             + f'{_cab_spy}\n{_txt_estres}\n'
              + _aviso_sesion + macro_txt + breadth_txt + 'FUERTES:\n')
     for g in strong[:5]:
         leaders=', '.join(m['ticker']+'('+str(m['score'])+')' for m in g['top3'])
@@ -5454,6 +5496,35 @@ TITULO_SEGUIMIENTO = '## SEGUIMIENTO DE SETUPS DEL SISTEMA'
 # de correlacion, y el modelo comentaba su ausencia (15/12 y 16/12: «con un unico candidato no
 # cabe hablar de concentracion de cartera»). Ahora solo entra si hay bloque (>=2 candidatos).
 _PUNTO17_TXT = 'PUNTO 17 — CORRELACION ENTRE CANDIDATOS: si aparece el bloque CORRELACION ENTRE CANDIDATOS, usalo para evaluar los CANDIDATOS tomados juntos (no la cartera del lector, que el sistema no conoce — P109), no cada idea aislada. Correlacion >=0.70 entre dos candidatos significa que en la practica son una sola apuesta con dos nombres: si ambos se toman, la diversificacion real es menor de lo que aparenta y una misma sorpresa macro (tipos, growth, sector) golpea a la vez a ambos. Las betas indican la sensibilidad de cada candidato al mercado: beta agregada alta = candidatos que, juntos, amplifican al SPY. Integra esta lectura en un parrafo breve dentro de la CONCLUSION (o en RIESGOS DEL ESCENARIO si hay AVISO CONCENTRACION), nombrando los pares concretos y su correlacion. Si hay CONCENTRACION SECTORIAL (dos o mas candidatos del mismo tema), menciona que comparten motor sectorial. Esta informacion es CONTEXTO DE CONJUNTO: NO invalida ni recalcula el RIESGO ni el RANKING individual de ningun setup, y NO debe usarse para descartar candidatos — solo para advertir sobre tomarlos simultaneamente y sugerir, si aplica, dimensionar considerando la correlacion. '
+
+# P117 (30/12/2026) — BWXT (17/12), TKO (21/12) y RDDT (30/12): del techo por encima del objetivo
+# el modelo dedujo «hay recorrido teorico adicional», que invita a aguantar mas alla del objetivo.
+_REGLA_SIN_RECORRIDO = ('PROHIBIDO deducir de ello que quede recorrido adicional o mayor potencial: '
+                        'el objetivo operativo es el publicado')
+
+
+def _texto_sesion(fecha_sesion, ts, provisional=False):
+    """P118 (31/12/2026) — cabecera del prompt: de que sesion son los datos y si ya cerro.
+
+    El 31/12 a las 09:00 el informe escribio «El mercado abre la ultima sesion del año» con
+    datos del cierre del 30/12, y quedaba la sesion del 31. La cabecera solo decia «DATOS —
+    31/12/2026 09:00»: la fecha de EJECUCION, nunca la de la sesion. Ademas la orden del modo
+    estres decia «ABRE la seccion MERCADO», y «abre» se colaba en la primera frase.
+    """
+    try:
+        ses = f'{pd.Timestamp(fecha_sesion):%d/%m/%Y}' if fecha_sesion else None
+    except Exception:
+        ses = None
+    if not ses:
+        return f'DATOS — {ts}\n'
+    if provisional:
+        return (f'DATOS PROVISIONALES DE LA SESION DEL {ses}, TODAVIA ABIERTA (informe generado el {ts}, hora de '
+                'Madrid). No los presentes como cierre.\n')
+    return (f'DATOS DEL CIERRE DEL {ses} (informe generado el {ts}, hora de Madrid). FECHAS: todas las cifras son de '
+            f'esa sesion, YA TERMINADA. La primera frase de MERCADO debe decir que los datos son del cierre del '
+            f'{ses[:5]}. La fecha de generacion NO es la de la sesion: no describas una sesion posterior, no digas '
+            'que el mercado «abre», y no la califiques de primera o ultima de la semana, del mes o del año.\n')
+
 
 def _tope_5r_activo(v):
     """P111 — True si el objetivo del setup esta topado en 5R (R/B = 5.0)."""
